@@ -1,0 +1,10 @@
+# Scripts and configs only — runtime state, releases and the extracted
+# Mattermost release stay local.
+releases/
+bundle/mattermost-portable/mattermost/
+bundle/mattermost-portable/backups/
+bundle/mattermost-portable/run/
+# Caddy: keep only the Caddyfile (binary + cert/CA state are local)
+bundle/mattermost-portable/caddy/*
+!bundle/mattermost-portable/caddy/Caddyfile
+*.log

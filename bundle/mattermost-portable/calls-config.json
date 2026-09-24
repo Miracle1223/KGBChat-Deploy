@@ -1,0 +1,16 @@
+{
+    "PluginSettings": {
+        "Plugins": {
+            "com.mattermost.calls": {
+                "udpserveraddress": "0.0.0.0",
+                "udpserverport": 8445,
+                "tcpserverport": 8445,
+                "icehostoverride": "172.16.33.19",
+                "allowscreensharing": true,
+                "defaultenabled": true,
+                "enableringing": true,
+                "iceserversconfigs": "[]"
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+# KGBChat/Mattermost HTTPS reverse proxy — managed by ../mmserver
+# The PUBLIC_HOST site address is what fixes "host can't reach HTTPS":
+# Caddy only completes TLS handshakes for names/IPs listed here, so the
+# host laptop's IP must be included (browsers send no SNI for IPs; Caddy
+# then matches the IP site block and serves a cert with that IP SAN).
+{
+	http_port {$HTTP_PORT:8080}
+	https_port {$HTTPS_PORT:8443}
+	local_certs
+	skip_install_trust
+	# Browsers send no SNI for IP addresses and VirtualBox NAT hides the
+	# original destination — serve the public-IP cert for no-SNI connections.
+	default_sni {$PUBLIC_HOST:172.16.33.19}
+	fallback_sni {$PUBLIC_HOST:172.16.33.19}
+}
+
+{$PUBLIC_HOST:172.16.33.19}:{$HTTPS_PORT:8443}, 172-16-33-19.nip.io:{$HTTPS_PORT:8443}, localhost:{$HTTPS_PORT:8443}, 127.0.0.1:{$HTTPS_PORT:8443}, [::1]:{$HTTPS_PORT:8443} {
+	tls internal
+
+	request_body {
+		max_size 10GB
+	}
+
+	reverse_proxy localhost:{$MM_PORT:8065}
+}

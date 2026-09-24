@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# mmserver — start/stop a self-contained Mattermost deployment
+# (Mattermost server + PostgreSQL in Docker)
+set -euo pipefail
+
+BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MM_DIR="$BASE_DIR/mattermost"
+CADDY_DIR="$BASE_DIR/caddy"
+RUN_DIR="$BASE_DIR/run"
+PID_FILE="$RUN_DIR/mattermost.pid"
+LOG_FILE="$MM_DIR/logs/mattermost.out"
+
+# ---- Tunables (override via environment or mmserver.env) ---------------------
+# shellcheck disable=SC1091
+[[ -f "$BASE_DIR/mmserver.env" ]] && . "$BASE_DIR/mmserver.env"
+MM_PORT="${MM_PORT:-8065}"           # Mattermost port
+SITE_HOST="${SITE_HOST:-localhost}"  # hostname clients will use
+HTTPS_PORT="${HTTPS_PORT:-8443}"     # Caddy HTTPS port (TLS mode)
+HTTP_PORT="${HTTP_PORT:-8080}"       # Caddy HTTP redirect port (TLS mode)
+PUBLIC_HOST="${PUBLIC_HOST:-$SITE_HOST}"  # external IP/hostname (VirtualBox host)
+# TLS mode is on when the caddy dir exists
+TLS_ENABLED="no"; [[ -x "$CADDY_DIR/caddy" ]] && TLS_ENABLED="yes"
+
+PG_CONTAINER="${PG_CONTAINER:-mm-postgres}"
+PG_VOLUME="${PG_VOLUME:-mm-postgres-data}"
+PG_PORT="${PG_PORT:-5432}"
+PG_USER="${PG_USER:-mmuser}"
+PG_PASSWORD="${PG_PASSWORD:-mmuser_password}"
+PG_DB="${PG_DB:-mattermost}"
+PG_IMAGE="${PG_IMAGE:-postgres:14}"
+# ------------------------------------------------------------------------------
+
+# SITE_URL: full URL users type in their browser (set in mmserver.env when the
+# public address differs from this machine, e.g. behind VirtualBox port forwarding)
+if [[ "$TLS_ENABLED" == "yes" ]]; then
+    SITE_URL="${SITE_URL:-https://${PUBLIC_HOST}:${HTTPS_PORT}}"
+else
+    SITE_URL="${SITE_URL:-http://${SITE_HOST}:${MM_PORT}}"
+fi
+DATASOURCE="postgres://${PG_USER}:${PG_PASSWORD}@localhost:${PG_PORT}/${PG_DB}?sslmode=disable&connect_timeout=10"
+
+# Keep Caddy state (certs, local CA) inside the bundle so it stays portable
+export XDG_DATA_HOME="$CADDY_DIR/data"
+export XDG_CONFIG_HOME="$CADDY_DIR/config"
+
+# WebSocket origin check requires Origin == SiteURL; allow every address this
+# machine can be reached at (localhost, 127.0.0.1, LAN IPs) so realtime works.
+CORS_ORIGINS="http://localhost:${MM_PORT} http://127.0.0.1:${MM_PORT} $SITE_URL ${EXTRA_ORIGINS:-}"
+if [[ "$TLS_ENABLED" == "yes" ]]; then
+    CORS_ORIGINS="$CORS_ORIGINS https://localhost:${HTTPS_PORT} https://127.0.0.1:${HTTPS_PORT} https://${PUBLIC_HOST}:${HTTPS_PORT}"
+fi
+for ip in $(hostname -I 2>/dev/null); do
+    CORS_ORIGINS="$CORS_ORIGINS http://${ip}:${MM_PORT}"
+done
+
+log()  { echo "[mmserver] $*"; }
+fail() { echo "[mmserver] ERROR: $*" >&2; exit 1; }
+
+mm_pid() {
+    [[ -f "$PID_FILE" ]] || return 1
+    local pid; pid="$(cat "$PID_FILE")"
+    kill -0 "$pid" 2>/dev/null || return 1
+    echo "$pid"
+}
+
+start_postgres() {
+    command -v docker >/dev/null || fail "docker is required (install: https://docs.docker.com/engine/install/)"
+    if docker ps --format '{{.Names}}' | grep -qx "$PG_CONTAINER"; then
+        log "PostgreSQL already running"
+    elif docker ps -a --format '{{.Names}}' | grep -qx "$PG_CONTAINER"; then
+        log "Starting existing PostgreSQL container..."
+        docker start "$PG_CONTAINER" >/dev/null
+    else
+        log "Creating PostgreSQL container ($PG_IMAGE)..."
+        docker run -d --name "$PG_CONTAINER" \
+            -v "$PG_VOLUME":/var/lib/postgresql/data \
+            -e POSTGRES_USER="$PG_USER" \
+            -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+            -e POSTGRES_DB="$PG_DB" \
+            -p "127.0.0.1:${PG_PORT}:5432" \
+            --restart unless-stopped \
+            "$PG_IMAGE" >/dev/null
+    fi
+    log "Waiting for PostgreSQL..."
+    for _ in $(seq 1 30); do
+        docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    fail "PostgreSQL did not become ready in 30s"
+}
+
+start_mattermost() {
+    if mm_pid >/dev/null; then
+        log "Mattermost already running (pid $(mm_pid))"
+        return 0
+    fi
+    mkdir -p "$RUN_DIR" "$MM_DIR/logs"
+    log "Starting Mattermost..."
+    (
+        cd "$MM_DIR"
+        MM_SERVICESETTINGS_SITEURL="$SITE_URL" \
+        MM_SERVICESETTINGS_LISTENADDRESS=":${MM_PORT}" \
+        MM_SERVICESETTINGS_ALLOWCORSFROM="$CORS_ORIGINS" \
+        MM_SERVICESETTINGS_ENABLELOCALMODE="true" \
+        MM_TEAMSETTINGS_SITENAME="KGBChat" \
+        MM_SERVICESETTINGS_ENABLESECURITYFIXALERT="false" \
+        MM_LOGSETTINGS_ENABLEDIAGNOSTICS="false" \
+        MM_ANNOUNCEMENTSETTINGS_ADMINNOTICESENABLED="false" \
+        MM_ANNOUNCEMENTSETTINGS_USERNOTICESENABLED="false" \
+        MM_PLUGINSETTINGS_ENABLEMARKETPLACE="false" \
+        MM_PLUGINSETTINGS_AUTOMATICPREPACKAGEDPLUGINS="false" \
+        MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER="" \
+        MM_CLOUDSETTINGS_CWSURL="" \
+        MM_CLOUDSETTINGS_CWSAPIURL="" \
+        MM_SERVICESETTINGS_ENABLELINKPREVIEWS="false" \
+        MM_SERVICESETTINGS_ENABLEGIFPICKER="false" \
+        MM_PLUGINSETTINGS_ENABLE="true" \
+        MM_PLUGINSETTINGS_ENABLEUPLOADS="true" \
+        MM_CALLS_GROUP_CALLS_ALLOWED="true" \
+        MM_SQLSETTINGS_DRIVERNAME="postgres" \
+        MM_SQLSETTINGS_DATASOURCE="$DATASOURCE" \
+        nohup ./bin/mattermost server >>"$LOG_FILE" 2>&1 &
+        echo $! >"$PID_FILE"
+    )
+    log "Waiting for Mattermost..."
+    for _ in $(seq 1 60); do
+        curl -fsS "http://localhost:${MM_PORT}/api/v4/system/ping" >/dev/null 2>&1 && return 0
+        mm_pid >/dev/null || fail "Mattermost exited during startup — see $LOG_FILE"
+        sleep 1
+    done
+    fail "Mattermost did not respond in 60s — see $LOG_FILE"
+}
+
+start_caddy() {
+    [[ "$TLS_ENABLED" == "yes" ]] || return 0
+    if curl -fsS "http://localhost:2019/config/" >/dev/null 2>&1; then
+        log "Caddy already running"
+        return 0
+    fi
+    log "Starting Caddy (HTTPS on :${HTTPS_PORT})..."
+    PUBLIC_HOST="$PUBLIC_HOST" HTTP_PORT="$HTTP_PORT" HTTPS_PORT="$HTTPS_PORT" MM_PORT="$MM_PORT" \
+        "$CADDY_DIR/caddy" start --config "$CADDY_DIR/Caddyfile" >/dev/null 2>&1
+}
+
+cmd_start() {
+    start_postgres
+    start_mattermost
+    start_caddy
+    log "Ready: $SITE_URL"
+}
+
+cmd_stop() {
+    if [[ "$TLS_ENABLED" == "yes" ]]; then
+        log "Stopping Caddy..."
+        "$CADDY_DIR/caddy" stop >/dev/null 2>&1 || true
+    fi
+    if pid="$(mm_pid)"; then
+        log "Stopping Mattermost (pid $pid)..."
+        kill "$pid"
+        for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+        kill -9 "$pid" 2>/dev/null || true
+    else
+        log "Mattermost not running"
+    fi
+    rm -f "$PID_FILE"
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then
+        log "Stopping PostgreSQL..."
+        docker stop "$PG_CONTAINER" >/dev/null
+    fi
+    log "Stopped"
+}
+
+cmd_status() {
+    if pid="$(mm_pid)"; then echo "mattermost : running (pid $pid)"; else echo "mattermost : stopped"; fi
+    if [[ "$TLS_ENABLED" == "yes" ]]; then
+        if curl -fsS "http://localhost:2019/config/" >/dev/null 2>&1; then echo "caddy      : running"; else echo "caddy      : stopped"; fi
+    fi
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$PG_CONTAINER"; then echo "postgres   : running"; else echo "postgres   : stopped"; fi
+    if curl -fsSk "$SITE_URL/api/v4/system/ping" 2>/dev/null | grep -q '"status":"OK"' \
+        || curl -fsS "http://localhost:${MM_PORT}/api/v4/system/ping" 2>/dev/null | grep -q '"status":"OK"'; then
+        echo "endpoint   : $SITE_URL — OK"
+    else
+        echo "endpoint   : $SITE_URL — not responding"
+    fi
+}
+
+cmd_logs() { exec tail -f "$LOG_FILE"; }
+
+case "${1:-}" in
+    start)   cmd_start ;;
+    stop)    cmd_stop ;;
+    restart) cmd_stop; cmd_start ;;
+    status)  cmd_status ;;
+    logs)    cmd_logs ;;
+    *) echo "Usage: $(basename "$0") {start|stop|restart|status|logs}"; exit 1 ;;
+esac
