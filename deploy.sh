@@ -61,8 +61,13 @@ if [[ "$REBUILD" == "yes" ]]; then
 
     if confirm "Also rebuild the webapp (slow)?"; then
         export NVM_DIR="$HOME/.nvm"
+        # nvm is not nounset-safe: an unset-var expansion inside it aborts the
+        # whole script even with `|| true`, so relax -u around it.
+        set +u
         # shellcheck disable=SC1091
-        [[ -s "$NVM_DIR/nvm.sh" ]] && . "$NVM_DIR/nvm.sh" && nvm use >/dev/null 2>&1 || true
+        [[ -s "$NVM_DIR/nvm.sh" ]] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 || true
+        nvm use "$(cat "$PROJECT/webapp/.nvmrc" 2>/dev/null || echo default)" >/dev/null 2>&1 || nvm use default >/dev/null 2>&1 || true
+        set -u
         command -v node >/dev/null || fail "Node not found (nvm)"
         echo "  Building webapp..."
         make -C "$PROJECT/webapp" dist
