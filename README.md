@@ -336,6 +336,20 @@ curl -k https://localhost:8443/api/v4/system/ping   # expect "status":"OK"
 Database schema migrations run automatically on first start of a newer build.
 **Take a backup before updating** (next section).
 
+### Dev/test server (build machine only)
+
+`./devserver.sh start|stop|restart|status|logs|backup` runs a second Mattermost
+instance **built from the source tree** on `http://localhost:8067`, sharing the
+**live production database and data directory** (deliberate choice — test code
+against real data). Guardrails: an automatic `pg_dump` before every start
+(`bundle/backups/devstart-*.sql.gz`, keeps 5), plugins disabled (prod calls
+plugin owns port 8445), job server disabled, site name shows "KGBChat DEV".
+Local mode: `MMCTL_LOCAL_SOCKET_PATH=/tmp/mattermost_dev_local.socket mmctl --local ...`
+
+⚠️ Any **new DB migration** in the source tree is applied to the live DB the
+moment the dev server starts — restore from the devstart backup if that was
+unintended. Real users see dev-created posts/status changes immediately.
+
 ## 10. Backup & restore
 
 Three things hold all state:
