@@ -95,6 +95,12 @@ do_start() {
     # minimal dedicated config file; env vars below override everything that matters
     [[ -f "$SRC_DIR/server/config/config_dev.json" ]] || echo '{}' > "$SRC_DIR/server/config/config_dev.json"
 
+    # allow websocket/CORS from localhost and every local IP (host/LAN access)
+    local cors="http://localhost:$DEV_PORT http://127.0.0.1:$DEV_PORT $DEV_SITE_URL"
+    for ip in $(hostname -I 2>/dev/null); do
+        cors="$cors http://${ip}:${DEV_PORT}"
+    done
+
     echo "Starting dev server on $DEV_SITE_URL ..."
     (cd "$SRC_DIR/server" && \
         MM_SERVICESETTINGS_SITEURL="$DEV_SITE_URL" \
@@ -109,7 +115,7 @@ do_start() {
         MM_SERVICESETTINGS_LOCALMODESOCKETLOCATION="$DEV_SOCKET" \
         MM_TEAMSETTINGS_SITENAME="KGBChat DEV" \
         MM_LOGSETTINGS_ENABLEFILE=false \
-        MM_SERVICESETTINGS_ALLOWCORSFROM="http://localhost:$DEV_PORT http://127.0.0.1:$DEV_PORT" \
+        MM_SERVICESETTINGS_ALLOWCORSFROM="$cors" \
         nohup "./$DEV_BIN" server --config config/config_dev.json > "$LOG_FILE" 2>&1 & \
         echo $! > "$PID_FILE")
 
