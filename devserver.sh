@@ -102,22 +102,25 @@ do_start() {
     done
 
     echo "Starting dev server on $DEV_SITE_URL ..."
-    (cd "$SRC_DIR/server" && \
-        MM_SERVICESETTINGS_SITEURL="$DEV_SITE_URL" \
-        MM_SERVICESETTINGS_LISTENADDRESS=":$DEV_PORT" \
-        MM_SQLSETTINGS_DATASOURCE="postgres://${PG_USER}:${PG_PASSWORD}@localhost:${PG_PORT}/${PG_DB}?sslmode=disable&connect_timeout=10" \
-        MM_FILESETTINGS_DIRECTORY="$BUNDLE_DIR/mattermost/data/" \
-        MM_PLUGINSETTINGS_ENABLE=false \
-        MM_PLUGINSETTINGS_ENABLEUPLOADS=false \
-        MM_JOBSETTINGS_RUNJOBS=false \
-        MM_JOBSETTINGS_RUNSCHEDULER=false \
-        MM_SERVICESETTINGS_ENABLELOCALMODE=true \
-        MM_SERVICESETTINGS_LOCALMODESOCKETLOCATION="$DEV_SOCKET" \
-        MM_TEAMSETTINGS_SITENAME="KGBChat DEV" \
-        MM_LOGSETTINGS_ENABLEFILE=false \
-        MM_SERVICESETTINGS_ALLOWCORSFROM="$cors" \
-        nohup "./$DEV_BIN" server --config config/config_dev.json > "$LOG_FILE" 2>&1 & \
-        echo $! > "$PID_FILE")
+    # exec inside the backgrounded subshell so $! is the real server pid
+    (
+        cd "$SRC_DIR/server"
+        export MM_SERVICESETTINGS_SITEURL="$DEV_SITE_URL"
+        export MM_SERVICESETTINGS_LISTENADDRESS=":$DEV_PORT"
+        export MM_SQLSETTINGS_DATASOURCE="postgres://${PG_USER}:${PG_PASSWORD}@localhost:${PG_PORT}/${PG_DB}?sslmode=disable&connect_timeout=10"
+        export MM_FILESETTINGS_DIRECTORY="$BUNDLE_DIR/mattermost/data/"
+        export MM_PLUGINSETTINGS_ENABLE=false
+        export MM_PLUGINSETTINGS_ENABLEUPLOADS=false
+        export MM_JOBSETTINGS_RUNJOBS=false
+        export MM_JOBSETTINGS_RUNSCHEDULER=false
+        export MM_SERVICESETTINGS_ENABLELOCALMODE=true
+        export MM_SERVICESETTINGS_LOCALMODESOCKETLOCATION="$DEV_SOCKET"
+        export MM_TEAMSETTINGS_SITENAME="KGBChat DEV"
+        export MM_LOGSETTINGS_ENABLEFILE=false
+        export MM_SERVICESETTINGS_ALLOWCORSFROM="$cors"
+        exec nohup "./$DEV_BIN" server --config config/config_dev.json > "$LOG_FILE" 2>&1
+    ) &
+    echo $! > "$PID_FILE"
 
     echo "Waiting for dev server (migrations may take a while)..."
     for _ in $(seq 1 120); do
