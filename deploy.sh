@@ -137,7 +137,7 @@ for _ in $(seq 1 10); do
     if curl -fsS "$PING_URL" 2>/dev/null | grep -q '"status":"OK"'; then STATUS="OK"; break; fi
     sleep 2
 done
-VERSION="$(curl -fsSI "$PING_URL" 2>/dev/null | tr -d '\r' | awk -F': ' '/^X-Version-Id/{print $2}')"
+VERSION="$(curl -fsS -D - -o /dev/null "$PING_URL" 2>/dev/null | tr -d '\r' | awk -F': ' '/^X-Version-Id/{print $2}')"
 
 echo
 echo "${BOLD}================ DEPLOYMENT REPORT ================${RESET}"
