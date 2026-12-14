@@ -49,8 +49,9 @@ bundled — you do **not** need to install it separately.
 ## 1. Server prerequisites
 
 - 64-bit Linux (x86_64). Tested on Ubuntu 22.04/24.04; any systemd distro works.
-- 2+ CPU cores, 4 GB+ RAM, 20 GB+ disk (more for file uploads — the build
-  allows uploads up to 10 GB per file).
+- 2+ CPU cores, 4 GB+ RAM, 20 GB+ disk for the application, plus storage for
+  uploaded files (currently about 54 GB; allow at least 100 GB free when
+  restoring this deployment).
 - A static LAN IP or DNS name that clients will use (referred to as
   `PUBLIC_HOST` below).
 - A non-root user with sudo (examples assume user `mm`).
@@ -172,6 +173,8 @@ Key variables understood by `mmserver` (env or `mmserver.env`):
 ⚠️ `PG_PASSWORD` is written into the Postgres container **on first creation**.
 Changing it later requires recreating the container (or `ALTER USER` inside it)
 — set it right before the first start and keep the same value afterwards.
+Restrict `mmserver.env` to its owner (`chmod 600 mmserver.env`); it may contain
+the database password and deployment addresses.
 
 Two operating modes:
 
@@ -352,34 +355,93 @@ unintended. Real users see dev-created posts/status changes immediately.
 
 ## 10. Backup & restore
 
-Three things hold all state:
+The portable deployment's restorable state is:
 
 | What | Where | Backup command |
 |---|---|---|
-| Database | Docker volume `mm-postgres-data` | see below |
-| File uploads | `mattermost/data/` | `tar czf data.tar.gz mattermost/data` |
-| Config | `mattermost/config/config.json` + `mmserver.env` | copy the files |
+| Database | PostgreSQL database `mattermost` in Docker volume `mm-postgres-data` | logical `pg_dump`, below |
+| Server, config, Caddy, and calls plugin | `mattermost-portable/` except uploads and runtime files | bundle archive, below |
+| Uploaded files | `mattermost/data/` (about 54 GB currently) | transfer separately; not in the archive |
 
-Database dump (server can stay running):
+Keep backups outside the bundle, with private permissions. Both the database
+dump and bundle contain sensitive content; do not commit them to Git or send
+them over an untrusted connection.
 
-```bash
-docker exec mm-postgres pg_dump -U mmuser mattermost | gzip > mm-db-$(date +%Y%m%d).sql.gz
-```
-
-Restore onto a fresh server (after `./mmserver start` created the empty DB
-once, then `./mmserver stop` and keep only postgres running via
-`docker start mm-postgres`):
+Database dump (PostgreSQL and Mattermost can stay running):
 
 ```bash
-docker exec mm-postgres psql -U mmuser -c "DROP DATABASE mattermost;"
-docker exec mm-postgres psql -U mmuser -d postgres -c "CREATE DATABASE mattermost OWNER mmuser;"
-gunzip -c mm-db-YYYYMMDD.sql.gz | docker exec -i mm-postgres psql -U mmuser mattermost
-./mmserver start
+umask 077
+set -o pipefail
+docker exec mm-postgres pg_dump -U mmuser mattermost \
+  | gzip -1 > /secure/backup/path/mm-db-$(date +%Y%m%d-%H%M%S).sql.gz
+gzip -t /secure/backup/path/mm-db-YYYYMMDD-HHMMSS.sql.gz
 ```
 
-Dumps from older server versions are fine — the schema is migrated
-automatically on startup. Restore `mattermost/data/` too, or old file
-attachments will 404.
+Bundle archive (run from the bundle root; uploaded files are intentionally
+excluded and must be transferred separately):
+
+```bash
+umask 077
+tar --use-compress-program='pigz -1' \
+  --exclude=./backups --exclude=./run --exclude=./mattermost/logs \
+  --exclude=./mattermost/data \
+  -cf /secure/backup/path/mattermost-portable.tar.gz .
+```
+
+`pigz` is optional and speeds up compression; if it is unavailable, use
+`tar -czf /secure/backup/path/mattermost-portable.tar.gz` with the same excludes.
+Transfer `mattermost/data/` separately to the matching path in the restored
+bundle; do not start Mattermost until that transfer is complete.
+
+Copy both files off the source server and record their SHA-256 checksums. The
+database dump is a transaction-consistent database snapshot; the live file
+archive or separate upload-file transfer is not atomic with it. For the final
+cutover, stop writes and finish both the database dump and upload transfer
+during the same maintenance window.
+
+Restore onto a new host:
+
+1. Install Docker and `curl`, copy the archive and SQL dump over a trusted
+   channel, and verify checksums before extraction.
+2. Extract the bundle as the account that will run it. Set `PUBLIC_HOST`,
+   `SITE_URL`, `PG_PASSWORD`, and any required `EXTRA_ORIGINS` in
+   `mmserver.env`; update the host list in `caddy/Caddyfile` and
+   `icehostoverride` in `calls-config.json`. Restrict `mmserver.env` to its
+   owner. Do not expose the new service before restore is complete.
+3. Start once to create the PostgreSQL container, then stop the stack and start
+   only PostgreSQL:
+
+   ```bash
+   ./mmserver start
+   ./mmserver stop
+   docker start mm-postgres
+   ```
+
+4. On this new, empty Docker volume only, recreate the app database and import
+   the dump:
+
+   ```bash
+   docker exec mm-postgres dropdb -U mmuser -d postgres --if-exists mattermost
+   docker exec mm-postgres createdb -U mmuser -d postgres -O mmuser mattermost
+   set -o pipefail
+   gzip -dc /path/to/mm-db-YYYYMMDD-HHMMSS.sql.gz |
+     docker exec -i mm-postgres psql -v ON_ERROR_STOP=1 -U mmuser -d mattermost
+   ```
+
+5. Start and verify the restored deployment:
+
+   ```bash
+   ./mmserver start
+   ./mmserver status
+   curl -kfsS https://localhost:8443/api/v4/system/ping
+   ```
+
+The bundle archive does not contain `mattermost/data/`; transfer it separately
+or old file attachments will 404. The SQL dump does not contain PostgreSQL roles
+or passwords; the new container creates the configured `mmuser`. Do not run
+the database drop command against the source server. For the complete
+destination-specific checklist and checksums for the 2026-12-14 backup, see
+`documents/restore-server.md` in the documents repository.
 
 ### Scheduled maintenance (cron)
 

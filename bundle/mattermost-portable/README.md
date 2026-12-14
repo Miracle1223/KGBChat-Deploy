@@ -78,15 +78,30 @@ above instead.
 | Uploaded files | `mattermost/data/` |
 | Server logs | `mattermost/logs/` |
 
-To back up: stop the server, then save the bundle directory plus
-`docker run --rm -v mm-postgres-data:/db -v $PWD:/backup postgres:14 tar czf /backup/db-backup.tar.gz -C /db .`
+For a complete migration backup, keep two separate artifacts:
+
+1. A logical database dump from `./mm-maintenance backup-db` (or `pg_dump` as
+   described in `deploy/README.md`). This can be restored into a fresh
+   PostgreSQL 14 container.
+2. An archive of the bundle's binaries and configuration. Exclude
+   `mattermost/data/` from this archive and transfer that directory separately
+   to the matching path on the destination. Keep the archive and database
+   dump outside this directory and copy them to separate storage.
+
+Do not archive the live PostgreSQL volume as a substitute for the logical dump.
+For the tested destination restore procedure, use `restore-server.md` in the
+backup set and `documents/restore-server.md` in the documents repository.
+Backups contain private messages, uploads, configuration, and Caddy state;
+restrict access, encrypt before external transfer, and never commit them to Git.
 
 ## Moving to another laptop
 
-1. `./mmserver stop`
-2. Copy the whole `mattermost-portable/` directory.
-3. Back up / restore the `mm-postgres-data` Docker volume (command above; restore by extracting into a fresh volume), or start fresh for an empty server.
-4. `./mmserver start` on the new machine.
+Follow the backup-set `restore-server.md` runbook. In brief: copy the bundle
+archive and logical SQL dump, manually transfer `mattermost/data/`, unpack the
+bundle, update `mmserver.env`, `caddy/Caddyfile`, and `calls-config.json` for
+the new host, restore the database into a fresh PostgreSQL 14 container, then
+start and verify Mattermost before changing DNS or port forwarding. Keep the
+source server until the new instance is confirmed healthy.
 
 ## CLI administration
 
